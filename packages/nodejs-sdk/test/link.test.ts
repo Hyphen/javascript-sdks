@@ -1,6 +1,6 @@
 import process from "node:process";
 import { faker } from "@faker-js/faker";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { type CreateQrCodeOptions, Link, QrSize } from "../src/link.js";
 
 const apiKey: string = process.env.HYPHEN_API_KEY ?? "test-api-key";
@@ -122,7 +122,9 @@ describe("Link", () => {
 		"a#b",
 		"%2e%2e",
 		"a b",
+		"a\nb",
 		"\u007f",
+		"\uD800",
 	])("rejects the link path segment %s", (segment) => {
 		const link = new Link({ organizationId, apiKey });
 		expect(() => {
@@ -142,6 +144,16 @@ describe("Link", () => {
 		expect(link.getUri(organizationId, "code_abc.1", "qrs", "qr_1")).toBe(
 			`https://api.hyphen.ai/api/organizations/${organizationId}/link/codes/code_abc.1/qrs/qr_1`,
 		);
+	});
+
+	test("rejects a QR id that changes the path", async () => {
+		const link = new Link({ organizationId, apiKey });
+		const deleteSpy = vi.spyOn(link, "delete");
+
+		await expect(link.deleteQrCode("code_1", "../../code_2")).rejects.toThrow(
+			"Link path segment is invalid.",
+		);
+		expect(deleteSpy).not.toHaveBeenCalled();
 	});
 
 	test("encodes a dollar sign in the organization id", () => {

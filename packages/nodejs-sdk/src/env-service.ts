@@ -227,7 +227,7 @@ export class Env extends BaseService {
 		}
 
 		try {
-			return parseEnv(decrypt(encryptedData, key.secretKey));
+			return parseEnv(decrypt(encryptedData, key.secretKey, environment));
 		} catch {
 			throw new Error(
 				`Failed to decrypt or parse Hyphen ENV "${environment}".`,
@@ -312,9 +312,14 @@ function envMacKey(secretKey: string): Buffer {
  * The blob is a 16-byte IV, AES-256-CFB ciphertext, and a 32-byte HMAC-SHA256 tag.
  * The AES key is the first 32 hex characters of SHA-256(secret) as UTF-8.
  * The HMAC key is SHA-256(secret + NUL + "hyphen-env-v1-mac").
+ * The tag covers the environment name, a NUL, the IV, and the ciphertext.
  * Check the tag before you use the plaintext.
  */
-function decrypt(encryptedData: string, secretKey: string): string {
+function decrypt(
+	encryptedData: string,
+	secretKey: string,
+	environment: string,
+): string {
 	const payload = decodeBase64Url(encryptedData);
 	if (payload.length < 48) {
 		throw new Error(
@@ -325,6 +330,8 @@ function decrypt(encryptedData: string, secretKey: string): string {
 	const tag = payload.subarray(payload.length - 32);
 	const sealed = payload.subarray(0, payload.length - 32);
 	const expected = createHmac("sha256", envMacKey(secretKey))
+		.update(environment)
+		.update("\0")
 		.update(sealed)
 		.digest();
 	if (!timingSafeEqual(tag, expected)) {

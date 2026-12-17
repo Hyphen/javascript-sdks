@@ -198,6 +198,28 @@ describe("NetInfo", () => {
 		expect(ipInfo).toHaveProperty("ip", "::1");
 	});
 
+	test("returns an error when the IP service rejects the address", async () => {
+		const netInfo = new NetInfo({
+			apiKey: "test_api_key",
+			baseUri: "https://net.info",
+		});
+		vi.spyOn(netInfo, "get").mockResolvedValue({
+			data: {},
+			status: 400,
+			statusText: "Bad Request",
+			headers: {},
+			config: {},
+		});
+
+		const ipInfo = await netInfo.getIpInfo("1.1.1.1");
+
+		expect(ipInfo).toEqual({
+			ip: "1.1.1.1",
+			type: "error",
+			errorMessage: "Failed to fetch ip info: Bad Request",
+		});
+	});
+
 	test("should return an error result when the request throws", async () => {
 		const netInfo = new NetInfo({ apiKey: "test_api_key" });
 		netInfo.on("error", () => {});

@@ -141,7 +141,7 @@ export type LinkOptions = {
 const unsafePathCharacters = "/\\?#%";
 
 function encodePathSegment(segment: string): string {
-	if (segment === "." || segment === "..") {
+	if (segment === "." || segment === ".." || !segment.isWellFormed()) {
 		throw new Error("Link path segment is invalid.");
 	}
 
