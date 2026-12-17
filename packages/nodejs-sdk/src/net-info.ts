@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import process from "node:process";
 import {
 	BaseService,
@@ -114,17 +115,26 @@ export class NetInfo extends BaseService {
 
 	/**
 	 * Fetches GeoIP information for a given IP address.
-	 * @param {string} ip - The IP address to fetch GeoIP information for.
+	 * @param {string} ip - The IP address to fetch GeoIP information for. The value must be one IPv4 address or one IPv6 address.
 	 * @returns {Promise<ipInfo | ipInfoError>} - A promise that resolves to the ip information or an error.
 	 */
 	public async getIpInfo(ip: string): Promise<ipInfo | ipInfoError> {
+		if (isIP(ip) === 0) {
+			const errorResult: ipInfoError = {
+				ip,
+				type: "error",
+				errorMessage: "IP address is invalid.",
+			};
+			return errorResult;
+		}
+
 		try {
 			/* v8 ignore next -- @preserve */
 			if (!this._apiKey) {
 				throw new Error(ErrorMessages.API_KEY_REQUIRED);
 			}
 
-			const url = `${this._baseUri}/ip/${ip}`;
+			const url = `${this._baseUri}/ip/${encodeURIComponent(ip)}`;
 			const headers = this.createHeaders(this._apiKey);
 			const response = await this.get(url, {
 				headers,

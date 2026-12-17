@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { createCipheriv, createHash } from "node:crypto";
+import { createCipheriv, createHash, createHmac } from "node:crypto";
 import process from "node:process";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { HttpResponse } from "../src/base-service.js";
@@ -68,26 +68,49 @@ function padBase64(value: string): string {
 	return value.padEnd(value.length + ((4 - (value.length % 4)) % 4), "=");
 }
 
+const envMacLabel = "hyphen-env-v1-mac";
+
+function envAesKey(secretKey: string): Buffer {
+	const hash = createHash("sha256").update(secretKey).digest("hex");
+	return Buffer.from(hash.slice(0, 32), "utf8");
+}
+
+function envMacKey(secretKey: string): Buffer {
+	return createHash("sha256")
+		.update(secretKey)
+		.update("\0")
+		.update(envMacLabel)
+		.digest();
+}
+
 /**
- * Produces the wire format used by hx: SHA-256 hex characters as the AES key,
- * followed by AES-256-CFB with the IV prefixed to padded base64url ciphertext.
+ * Produces the ENV wire format. The AES key is the first 32 hex characters
+ * of SHA-256(secret) as UTF-8. The blob is the IV, the AES-256-CFB ciphertext,
+ * and an HMAC-SHA256 tag. The HMAC key is SHA-256(secret + NUL + label).
  */
 function encryptBytesLikeHx(
 	plaintext: Uint8Array,
 	secretKey = decryptionKey.secretKey,
 	ivByte = 1,
 ): string {
-	const hash = createHash("sha256").update(secretKey).digest("hex");
-	const key = Buffer.from(hash.slice(0, 32), "utf8");
 	const iv = Buffer.alloc(16, ivByte);
-	const cipher = createCipheriv("aes-256-cfb", key, iv);
-	const encrypted = Buffer.concat([
-		iv,
-		cipher.update(plaintext),
-		cipher.final(),
-	]);
+	const cipher = createCipheriv("aes-256-cfb", envAesKey(secretKey), iv);
+	const sealed = Buffer.concat([iv, cipher.update(plaintext), cipher.final()]);
+	const tag = createHmac("sha256", envMacKey(secretKey))
+		.update(sealed)
+		.digest();
+	return padBase64(Buffer.concat([sealed, tag]).toString("base64url"));
+}
 
-	return padBase64(encrypted.toString("base64url"));
+function encryptBytesWithoutTag(
+	plaintext: Uint8Array,
+	secretKey: string,
+	ivByte = 1,
+): string {
+	const iv = Buffer.alloc(16, ivByte);
+	const cipher = createCipheriv("aes-256-cfb", envAesKey(secretKey), iv);
+	const sealed = Buffer.concat([iv, cipher.update(plaintext), cipher.final()]);
+	return padBase64(sealed.toString("base64url"));
 }
 
 function encryptLikeHx(
@@ -154,26 +177,41 @@ describe("Env", () => {
 		expect(defaultEnvKeyStoreUri).toBe("https://vinz.hyphen.ai");
 	});
 
-	test("decrypts a fixed ciphertext produced by the Go hx algorithm", async () => {
-		const service = createService({
-			decryptionKey: {
-				secretKeyId: 1,
-				secretKey: "c2VjcmV0LWtleQ==",
-			},
-		});
-		const getSpy = vi.spyOn(service, "get").mockResolvedValue(
-			response({
-				data: "AAECAwQFBgcICQoLDA0OD3bIZNW5zB1r27HjMfDRJ2Xghuc=",
-			}),
-		);
+	test.each([
+		{
+			name: "historical hx ciphertext",
+			secretKey: "c2VjcmV0LWtleQ==",
+			data: "AAECAwQFBgcICQoLDA0OD3bIZNW5zB1r27HjMfDRJ2Xghuc=",
+		},
+		{
+			name: "long ciphertext with no tag",
+			secretKey: decryptionKey.secretKey,
+			data: encryptBytesWithoutTag(
+				Buffer.from("LOG_LEVEL=info\nSAFE_NAME=value\nEXTRA_VALUE=ok\n"),
+				decryptionKey.secretKey,
+			),
+		},
+	])(
+		"rejects unauthenticated ENV data ($name)",
+		async ({ secretKey, data }) => {
+			const service = createService({
+				decryptionKey: {
+					secretKeyId: 1,
+					secretKey,
+				},
+			});
+			vi.spyOn(service, "get").mockResolvedValue(response({ data }));
 
-		const variables = await service.load("default");
-
-		expect(variables).toEqual({ FOO: "bar", NESTED: "a=b" });
-		expect(process.env.FOO).toBe("bar");
-		expect(process.env.NESTED).toBe("a=b");
-		expect(getSpy).toHaveBeenCalledOnce();
-	});
+			await expect(service.load("default")).rejects.toThrow(
+				'Failed to decrypt or parse Hyphen ENV "default".',
+			);
+			expect(process.env.FOO).toBeUndefined();
+			expect(process.env.NESTED).toBeUndefined();
+			expect(process.env.LOG_LEVEL).toBeUndefined();
+			expect(process.env.SAFE_NAME).toBeUndefined();
+			expect(process.env.EXTRA_VALUE).toBeUndefined();
+		},
+	);
 
 	test("fetches the key, merges default and named ENV, and applies named values last", async () => {
 		const service = createService();

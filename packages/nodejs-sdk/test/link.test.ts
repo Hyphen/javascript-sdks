@@ -113,6 +113,44 @@ describe("Link", () => {
 		);
 	});
 
+	test.each([
+		".",
+		"..",
+		"a/b",
+		"a\\b",
+		"a?b",
+		"a#b",
+		"%2e%2e",
+		"a b",
+		"\u007f",
+	])("rejects the link path segment %s", (segment) => {
+		const link = new Link({ organizationId, apiKey });
+		expect(() => {
+			link.getUri(organizationId, segment);
+		}).toThrow("Link path segment is invalid.");
+	});
+
+	test("rejects an organization id that changes the path", () => {
+		const link = new Link({ organizationId, apiKey });
+		expect(() => {
+			link.getUri("../org");
+		}).toThrow("Link path segment is invalid.");
+	});
+
+	test("encodes three link path segments", () => {
+		const link = new Link({ organizationId, apiKey });
+		expect(link.getUri(organizationId, "code_abc.1", "qrs", "qr_1")).toBe(
+			`https://api.hyphen.ai/api/organizations/${organizationId}/link/codes/code_abc.1/qrs/qr_1`,
+		);
+	});
+
+	test("encodes a dollar sign in the organization id", () => {
+		const link = new Link({ organizationId, apiKey });
+		expect(link.getUri("acme$id")).toBe(
+			"https://api.hyphen.ai/api/organizations/acme%24id/link/codes",
+		);
+	});
+
 	test("should handle if uri doesnt have forward slash and code is added", () => {
 		const link = new Link({ organizationId, apiKey });
 		const code = "code_1234567890abcdef";
