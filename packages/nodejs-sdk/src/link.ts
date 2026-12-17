@@ -138,6 +138,27 @@ export type LinkOptions = {
 	apiKey?: string;
 } & BaseServiceOptions;
 
+const unsafePathCharacters = "/\\?#%";
+
+function encodePathSegment(segment: string): string {
+	if (segment === "." || segment === ".." || !segment.isWellFormed()) {
+		throw new Error("Link path segment is invalid.");
+	}
+
+	for (const character of segment) {
+		const code = character.charCodeAt(0);
+		if (
+			code <= 0x20 ||
+			code === 0x7f ||
+			unsafePathCharacters.includes(character)
+		) {
+			throw new Error("Link path segment is invalid.");
+		}
+	}
+
+	return encodeURIComponent(segment);
+}
+
 export class Link extends BaseService {
 	private _uris: string[] = defaultLinkUris;
 	private _organizationId?: string;
@@ -241,19 +262,17 @@ export class Link extends BaseService {
 			throw new Error("Organization ID is required to get the URI.");
 		}
 
-		let url = this._uris[0].replace("{organizationId}", organizationId);
-		if (prefix1) {
-			url = url.endsWith("/") ? `${url}${prefix1}/` : `${url}/${prefix1}`;
-		}
+		let url = this._uris[0].replace(
+			"{organizationId}",
+			encodePathSegment(organizationId),
+		);
+		for (const prefix of [prefix1, prefix2, prefix3]) {
+			if (!prefix) {
+				continue;
+			}
 
-		/* v8 ignore next -- @preserve */
-		if (prefix2) {
-			url = url.endsWith("/") ? `${url}${prefix2}/` : `${url}/${prefix2}`;
-		}
-
-		/* v8 ignore next -- @preserve */
-		if (prefix3) {
-			url = url.endsWith("/") ? `${url}${prefix3}/` : `${url}/${prefix3}`;
+			const segment = encodePathSegment(prefix);
+			url = url.endsWith("/") ? `${url}${segment}/` : `${url}/${segment}`;
 		}
 
 		if (url.endsWith("/")) {

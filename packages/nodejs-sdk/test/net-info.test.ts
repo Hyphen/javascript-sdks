@@ -156,6 +156,70 @@ describe("NetInfo", () => {
 		expect(ipInfos.length).toBe(0);
 	});
 
+	test.each(["../../api/secret", "1.1.1.1?x=1", "..\\..\\@evil.com"])(
+		"does not send the API key for the IP string %s",
+		async (ip) => {
+			const netInfo = new NetInfo({ apiKey: "test_api_key" });
+			const getSpy = vi.spyOn(netInfo, "get");
+
+			const ipInfo = await netInfo.getIpInfo(ip);
+
+			expect(getSpy).not.toHaveBeenCalled();
+			expect(ipInfo).toEqual({
+				ip,
+				type: "error",
+				errorMessage: "IP address is invalid.",
+			});
+		},
+	);
+
+	test("requests one encoded IPv6 address with the API key", async () => {
+		const netInfo = new NetInfo({
+			apiKey: "test_api_key",
+			baseUri: "https://net.info",
+		});
+		const getSpy = vi.spyOn(netInfo, "get").mockResolvedValue({
+			data: { ip: "::1" },
+			status: 200,
+			statusText: "OK",
+			headers: {},
+			config: {},
+		});
+
+		const ipInfo = await netInfo.getIpInfo("::1");
+
+		expect(getSpy).toHaveBeenCalledWith("https://net.info/ip/%3A%3A1", {
+			headers: {
+				accept: "application/json",
+				"content-type": "application/json",
+				"x-api-key": "test_api_key",
+			},
+		});
+		expect(ipInfo).toHaveProperty("ip", "::1");
+	});
+
+	test("returns an error when the IP service rejects the address", async () => {
+		const netInfo = new NetInfo({
+			apiKey: "test_api_key",
+			baseUri: "https://net.info",
+		});
+		vi.spyOn(netInfo, "get").mockResolvedValue({
+			data: {},
+			status: 400,
+			statusText: "Bad Request",
+			headers: {},
+			config: {},
+		});
+
+		const ipInfo = await netInfo.getIpInfo("1.1.1.1");
+
+		expect(ipInfo).toEqual({
+			ip: "1.1.1.1",
+			type: "error",
+			errorMessage: "Failed to fetch ip info: Bad Request",
+		});
+	});
+
 	test("should return an error result when the request throws", async () => {
 		const netInfo = new NetInfo({ apiKey: "test_api_key" });
 		netInfo.on("error", () => {});

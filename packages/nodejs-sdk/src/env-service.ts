@@ -1,5 +1,10 @@
 import { Buffer } from "node:buffer";
-import { createDecipheriv, createHash } from "node:crypto";
+import {
+	createDecipheriv,
+	createHash,
+	createHmac,
+	timingSafeEqual,
+} from "node:crypto";
 import process from "node:process";
 import { parseEnv, TextDecoder } from "node:util";
 import { BaseService, type BaseServiceOptions } from "./base-service.js";
@@ -27,6 +32,7 @@ export type EnvServiceOptions = {
 	keyStoreUri?: string;
 } & BaseServiceOptions;
 
+const envMacLabel = "hyphen-env-v1-mac";
 const environmentNamePattern = /^[a-z0-9_-]+$/;
 const base64UrlPattern = /^[A-Za-z0-9_-]+={0,2}$/;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
@@ -221,7 +227,7 @@ export class Env extends BaseService {
 		}
 
 		try {
-			return parseEnv(decrypt(encryptedData, key.secretKey));
+			return parseEnv(decrypt(encryptedData, key.secretKey, environment));
 		} catch {
 			throw new Error(
 				`Failed to decrypt or parse Hyphen ENV "${environment}".`,
@@ -289,23 +295,56 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
 
-function decrypt(encryptedData: string, secretKey: string): string {
-	const ciphertext = decodeBase64Url(encryptedData);
-	if (ciphertext.length < 16) {
+function envAesKey(secretKey: string): Buffer {
+	const keyHash = createHash("sha256").update(secretKey).digest("hex");
+	return Buffer.from(keyHash.slice(0, 32), "utf8");
+}
+
+function envMacKey(secretKey: string): Buffer {
+	return createHash("sha256")
+		.update(secretKey)
+		.update("\0")
+		.update(envMacLabel)
+		.digest();
+}
+
+/**
+ * The blob is a 16-byte IV, AES-256-CFB ciphertext, and a 32-byte HMAC-SHA256 tag.
+ * The AES key is the first 32 hex characters of SHA-256(secret) as UTF-8.
+ * The HMAC key is SHA-256(secret + NUL + "hyphen-env-v1-mac").
+ * The tag covers the environment name, a NUL, the IV, and the ciphertext.
+ * Check the tag before you use the plaintext.
+ */
+function decrypt(
+	encryptedData: string,
+	secretKey: string,
+	environment: string,
+): string {
+	const payload = decodeBase64Url(encryptedData);
+	if (payload.length < 48) {
 		throw new Error(
-			"Encrypted ENV data is shorter than its initialization vector.",
+			"Encrypted ENV data is shorter than its initialization vector and tag.",
 		);
 	}
 
-	const keyHash = createHash("sha256").update(secretKey).digest("hex");
-	const key = Buffer.from(keyHash.slice(0, 32), "utf8");
+	const tag = payload.subarray(payload.length - 32);
+	const sealed = payload.subarray(0, payload.length - 32);
+	const expected = createHmac("sha256", envMacKey(secretKey))
+		.update(environment)
+		.update("\0")
+		.update(sealed)
+		.digest();
+	if (!timingSafeEqual(tag, expected)) {
+		throw new Error("Encrypted ENV data failed authentication.");
+	}
+
 	const decipher = createDecipheriv(
 		"aes-256-cfb",
-		key,
-		ciphertext.subarray(0, 16),
+		envAesKey(secretKey),
+		sealed.subarray(0, 16),
 	);
 	const plaintext = Buffer.concat([
-		decipher.update(ciphertext.subarray(16)),
+		decipher.update(sealed.subarray(16)),
 		decipher.final(),
 	]);
 	return utf8Decoder.decode(plaintext);
